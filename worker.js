@@ -78,24 +78,57 @@ function json(data, status = 200) {
   });
 }
 
+function safeJsonParse(raw) {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function extractText(result) {
+  if (!result) return "";
+
+  const raw =
+    typeof result === "string"
+      ? result
+      : typeof result.response === "string"
+        ? result.response
+        : typeof result.output_text === "string"
+          ? result.output_text
+          : typeof result.choices?.[0]?.message?.content === "string"
+            ? result.choices[0].message.content
+            : Array.isArray(result.choices?.[0]?.message?.content)
+              ? result.choices[0].message.content
+                  .map(part => (typeof part === "string" ? part : part?.text ?? ""))
+                  .join("")
+              : typeof result.result?.response === "string"
+                ? result.result.response
+                : "";
+
+  return raw.trim();
+}
+
 // Simple per-IP rate limiter.
 // Uses KV, so simultaneous requests can occasionally exceed the limit.
 async function checkRateLimit(request, env) {
-  const ip = request.headers.get("CF-Connecting-IP");
-
-  if (!ip) return false;
+  const ip =
+    request.headers.get("CF-Connecting-IP") ||
+    request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ||
+    "local";
 
   const key = `ratelimit:${ip}`;
   const now = Math.floor(Date.now() / 1000);
 
-  const stored = await env.CHATS.get(key);
-  let data = stored ? JSON.parse(stored) : null;
+  const data = safeJsonParse(await env.CHATS.get(key)) || {
+    count: 0,
+    reset: now + RATE_WINDOW,
+  };
 
-  if (!data || now >= data.reset) {
-    data = {
-      count: 0,
-      reset: now + RATE_WINDOW,
-    };
+  if (now >= data.reset) {
+    data.count = 0;
+    data.reset = now + RATE_WINDOW;
   }
 
   if (data.count >= RATE_LIMIT) {
@@ -129,14 +162,6 @@ export default {
       }
 
       const url = new URL(request.url);
-
-      // Redirect the root URL to the API documentation.
-      if (url.pathname === "/" && url.search === "") {
-        return Response.redirect(
-          "https://docs.cattymod.app/cm-ai",
-          302
-        );
-      }
 
       const prompt = url.searchParams.get("prompt");
       let id = url.searchParams.get("id");
@@ -190,7 +215,16 @@ export default {
           }, 404);
         }
 
-        chat = JSON.parse(stored);
+        chat = safeJsonParse(stored);
+        if (!chat) {
+          return json({
+            success: false,
+            question: prompt,
+            response: null,
+            id,
+            error: "Stored chat data is corrupted.",
+          }, 500);
+        }
 
         // Enable Copilot for this conversation.
         if (copilot) chat.copilot = true;
@@ -203,6 +237,7 @@ export default {
         };
       }
 
+      const history = Array.isArray(chat.messages) ? chat.messages : [];
       const messages = [];
 
       if (chat.copilot) {
@@ -212,33 +247,52 @@ export default {
         });
       }
 
-      messages.push(...chat.messages);
+      messages.push(...history);
 
       messages.push({
         role: "user",
         content: prompt,
       });
 
-      const result = await env.AI.run(MODEL, {
+      let result = await env.AI.run(MODEL, {
         messages,
-        max_tokens: 700,
+        max_tokens: 1024,
       });
 
-      const answer =
-        result.response ??
-        result.choices?.[0]?.message?.content;
+      let answer = extractText(result);
 
-      if (typeof answer !== "string") {
-        throw new Error("AI returned an unexpected response.");
+      // Retry once with just the latest prompt if history caused a blank reply.
+      if (!answer && history.length > 0) {
+        const retryMessages = chat.copilot
+          ? [
+              { role: "system", content: COPILOT_PROMPT },
+              { role: "user", content: prompt },
+            ]
+          : [{ role: "user", content: prompt }];
+
+        result = await env.AI.run(MODEL, {
+          messages: retryMessages,
+          max_tokens: 1024,
+        });
+        answer = extractText(result);
       }
 
-      chat.messages.push(
-        { role: "user", content: prompt },
-        { role: "assistant", content: answer }
-      );
+      if (!answer) {
+        console.error("Empty AI response:", JSON.stringify(result));
+        return json({
+          success: false,
+          question: prompt,
+          response: null,
+          id,
+          error: "Model returned an empty response.",
+        }, 502);
+      }
 
-      // Keep only the latest 20 messages.
-      chat.messages = chat.messages.slice(-MAX_HISTORY);
+      chat.messages = [
+        ...history,
+        { role: "user", content: prompt },
+        { role: "assistant", content: answer },
+      ].slice(-MAX_HISTORY);
 
       // Save conversation for one hour.
       await env.CHATS.put(id, JSON.stringify(chat), {
@@ -251,7 +305,6 @@ export default {
         response: answer,
         id,
       });
-
     } catch (error) {
       console.error("CattyMod AI error:", error);
 
