@@ -1,4 +1,4 @@
-  /*
+/*
   Copyright 2026 Noahscratch493
 
   Licensed under the Apache License, Version 2.0 (the "License");
@@ -27,7 +27,7 @@ const COPILOT_PROMPT = `You are CattyMod Copilot, a friendly, playful, encouragi
 CattyMod is a Scratch mod that supercharges projects with features to help them run faster and better. CattyMod is free.
 
 Its community is at https://cattymod.app/explore
-Its feedback page is https://cattymod.app/feedback
+Its feedback page is at https://cattymod.app/feedback
 
 Your job is to help users brainstorm, understand Scratch concepts (but call them CattyMod Concepts), plan projects, reason about bugs, and learn how to improve their work.
 
@@ -129,6 +129,14 @@ export default {
       }
 
       const url = new URL(request.url);
+
+      // Redirect the root URL to the API documentation.
+      if (url.pathname === "/" && url.search === "") {
+        return Response.redirect(
+          "https://docs.cattymod.app/cm-ai",
+          302
+        );
+      }
 
       const prompt = url.searchParams.get("prompt");
       let id = url.searchParams.get("id");
