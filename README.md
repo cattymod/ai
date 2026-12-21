@@ -30,10 +30,10 @@ Open your newly created Worker and navigate to its settings.
 
 Add the following bindings:
 
-| Binding type | Configuration |
-|---|---|
-| Workers AI | Connect your Workers AI binding. |
-| Workers KV | Select the KV namespace you created in the previous step. |
+| Binding type | Variable Name | Configuration |
+|---|---|---|
+| Workers AI | AI |Connect your Workers AI binding. |
+| Workers KV | CHATS |Select the KV namespace you created in the previous step. |
 
 Make sure both bindings are configured correctly before continuing.
 
